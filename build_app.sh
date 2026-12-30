@@ -47,7 +47,10 @@ place() { # $1 = binary name, $2 = destination folder
 place DriveCloner "$STAGE/Contents/MacOS"
 place clonehelper "$STAGE/Contents/Resources"
 place qemulaunch "$STAGE/Contents/Resources"
-cp Resources/AppIcon.icns "$STAGE/Contents/Resources/AppIcon.icns"
+# App icon (grey and neon green). Optional: a copy without the icon still builds.
+if [ -f Resources/AppIcon.icns ]; then
+    cp Resources/AppIcon.icns "$STAGE/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$STAGE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
