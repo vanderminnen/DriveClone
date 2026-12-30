@@ -427,7 +427,9 @@ final class AppModel: ObservableObject {
     func cancelClone() {
         guard let stopURL = activeStopURL else { return }
         busyTitle = "Cancelling…"
-        log("Cancel requested. Waiting for the copy to stop…")
+        log(isImageJob
+            ? "Stop requested. Waiting for the save to stop…"
+            : "Stop requested. Waiting for the backup to stop…")
         try? "stop".write(to: stopURL, atomically: true, encoding: .utf8)
     }
 
