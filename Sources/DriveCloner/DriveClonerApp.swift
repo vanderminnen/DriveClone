@@ -28,6 +28,12 @@ struct DriveClonerApp: App {
                 for disk in result.disks {
                     let volumes = disk.volumes.joined(separator: ",")
                     print("\(disk.id) | \(disk.name) | \(disk.sizeText) | \(disk.locationText) | \(disk.contentText) | boot=\(disk.isBootDisk) | writable=\(disk.isWritable) | volumes=[\(volumes)]")
+                    for partition in disk.partitions {
+                        print("  + \(partition.id) | \(partition.name) | \(partition.detailText)")
+                        for volume in partition.volumes {
+                            print("      - \(volume.id) | \(volume.name) | \(volume.detailText)")
+                        }
+                    }
                 }
             } catch {
                 print("scan failed: \(error.localizedDescription)")
@@ -42,7 +48,7 @@ struct DriveClonerApp: App {
             ContentView()
                 .environmentObject(model)
         }
-        .defaultSize(width: 920, height: 700)
+        .defaultSize(width: 920, height: 760)
         .windowResizability(.contentMinSize)
     }
 }

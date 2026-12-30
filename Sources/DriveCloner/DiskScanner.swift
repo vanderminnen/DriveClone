@@ -30,23 +30,37 @@ enum DiskScanner {
         let list = try plist(["list", "-plist"])
         let entries = (list["AllDisksAndPartitions"] as? [[String: Any]]) ?? []
 
-        // For APFS containers, collect the mounted volume names per physical store.
-        // Example: physical store "disk0s2" -> ["MacBookPro HD", ...]
-        var containerVolumes: [String: [String]] = [:]
+        // For APFS containers, collect the volumes per physical store.
+        // Example: physical store "disk0s2" -> [MacBookPro HD]
+        var containerVolumes: [String: [DiskVolume]] = [:]
         for entry in entries {
             guard let stores = entry["APFSPhysicalStores"] as? [[String: Any]],
                   let volumes = entry["APFSVolumes"] as? [[String: Any]] else { continue }
-            var names: [String] = []
+            var list: [DiskVolume] = []
             for volume in volumes {
-                guard let mountPoint = volume["MountPoint"] as? String, !mountPoint.isEmpty else { continue }
+                // Skip the snapshot entries (disk1s5s1) of a mounted volume.
+                if let dev = volume["DeviceIdentifier"] as? String,
+                   dev.range(of: "^disk[0-9]+s[0-9]+s[0-9]+$", options: .regularExpression) != nil { continue }
+                // A sealed system volume is mounted through a snapshot, and
+                // diskutil reports that mount point under MountedSnapshots.
+                var mountPoint = nonEmpty(volume["MountPoint"] as? String)
+                if mountPoint == nil,
+                   let snapshots = volume["MountedSnapshots"] as? [[String: Any]] {
+                    mountPoint = snapshots.compactMap { nonEmpty($0["SnapshotMountPoint"] as? String) }.first
+                }
                 // Skip macOS internal support volumes to keep the list short.
-                if mountPoint.hasPrefix("/System/Volumes/") { continue }
+                if let mountPoint = mountPoint, mountPoint.hasPrefix("/System/Volumes/") { continue }
+                if isTrue(volume["OSInternal"]) && mountPoint != "/" { continue }
                 let name = nonEmpty(volume["VolumeName"] as? String) ?? "Volume"
-                if !names.contains(name) { names.append(name) }
+                let dev = (volume["DeviceIdentifier"] as? String) ?? "\(entry["DeviceIdentifier"] as? String ?? "disk")-\(list.count)"
+                if list.contains(where: { $0.id == dev }) { continue }
+                // Every APFS volume reports the whole container size, so it is
+                // not shown as the size of the single volume.
+                list.append(DiskVolume(id: dev, name: name, size: 0, content: "APFS", mountPoint: mountPoint))
             }
             for store in stores {
                 if let dev = store["DeviceIdentifier"] as? String {
-                    containerVolumes[dev] = names
+                    containerVolumes[dev] = list
                 }
             }
         }
@@ -61,18 +75,51 @@ enum DiskScanner {
                   (info["VirtualOrPhysical"] as? String) == "Physical" else { continue }
 
             var volumes: [String] = []
-            if let partitions = entry["Partitions"] as? [[String: Any]] {
-                for partition in partitions {
+            var partitions: [DiskPartition] = []
+            if let rawPartitions = entry["Partitions"] as? [[String: Any]] {
+                for partition in rawPartitions {
                     guard let dev = partition["DeviceIdentifier"] as? String else { continue }
-                    collectMountedVolume(partition, into: &volumes)
+                    let pSize = int64(partition["Size"]) ?? 0
+                    let pContent = (partition["Content"] as? String) ?? ""
+                    let pMount = nonEmpty(partition["MountPoint"] as? String)
+                    let pName = nonEmpty(partition["VolumeName"] as? String)
+
+                    var childVolumes: [DiskVolume] = []
                     if let nested = partition["Volumes"] as? [[String: Any]] {
-                        for volume in nested {
-                            collectMountedVolume(volume, into: &volumes)
+                        for (index, volume) in nested.enumerated() {
+                            let m = nonEmpty(volume["MountPoint"] as? String)
+                            if let m = m, m.hasPrefix("/System/Volumes/") { continue }
+                            let vname = nonEmpty(volume["VolumeName"] as? String) ?? "Volume"
+                            let vid = (volume["DeviceIdentifier"] as? String) ?? "\(dev)-\(index)"
+                            let vContent = (volume["Content"] as? String) ?? ""
+                            childVolumes.append(DiskVolume(id: vid, name: vname,
+                                                           size: int64(volume["Size"]) ?? 0,
+                                                           content: vContent, mountPoint: m))
                         }
                     }
-                    if let names = containerVolumes[dev] {
-                        for name in names where !volumes.contains(name) {
+                    if let list = containerVolumes[dev] {
+                        for volume in list where !childVolumes.contains(where: { $0.id == volume.id }) {
+                            childVolumes.append(volume)
+                        }
+                    }
+
+                    let title = pName ?? DiskContent.friendly(pContent)
+                    partitions.append(DiskPartition(
+                        id: dev,
+                        name: title,
+                        size: pSize,
+                        content: pContent,
+                        mountPoint: childVolumes.isEmpty ? pMount : nil,
+                        volumes: childVolumes
+                    ))
+
+                    if childVolumes.isEmpty {
+                        if pMount != nil, let name = pName, !volumes.contains(name) {
                             volumes.append(name)
+                        }
+                    } else {
+                        for volume in childVolumes where volume.mountPoint != nil {
+                            if !volumes.contains(volume.name) { volumes.append(volume.name) }
                         }
                     }
                 }
@@ -98,6 +145,7 @@ enum DiskScanner {
                 busProtocol: bus,
                 content: content,
                 volumes: volumes,
+                partitions: partitions,
                 isWritable: writable,
                 usbSerial: usbMap[id]?.serial,
                 usbLocation: usbMap[id]?.location
@@ -133,14 +181,6 @@ enum DiskScanner {
     }
 
     // MARK: - Helpers
-
-    private static func collectMountedVolume(_ dict: [String: Any], into volumes: inout [String]) {
-        guard let mountPoint = dict["MountPoint"] as? String, !mountPoint.isEmpty else { return }
-        if mountPoint.hasPrefix("/System/Volumes/") { return }
-        if isTrue(dict["OSInternal"]) && mountPoint != "/" { return }
-        let name = nonEmpty(dict["VolumeName"] as? String) ?? "Volume"
-        if !volumes.contains(name) { volumes.append(name) }
-    }
 
     private static func plist(_ args: [String]) throws -> [String: Any] {
         let data = try runDiskutil(args)
