@@ -22,11 +22,16 @@ Runs on Apple silicon and Intel Macs (macOS 13 or later).
 - **Eject target**: safely eject an external target drive before you remove
   it from the dock.
 - **Clone**: writes `/dev/rdisksource` onto `/dev/rdisktarget` with a 4 MiB
-  buffer and can be cancelled. A progress panel shows a progress bar, the
-  percent done, the bytes copied, the speed and the time left. The same
-  panel shows the verification progress after the copy, and the save
-  progress in image file mode. The helper keeps the Mac and its disks from
-  idle sleep while it copies.
+  buffer. A progress panel shows a progress bar, the percent done, the bytes
+  copied, the speed and the time left. The same panel shows the verification
+  progress after the copy, and the save progress in image file mode. The
+  helper keeps the Mac and its disks from idle sleep while it copies.
+- **Start and stop**: after you choose the source and the target (or the
+  image file), the main button **Start Backup** (or **Save Image**) starts the
+  work and asks you to confirm. While the work runs, the same button area
+  shows **Stop Backup** (or **Stop Save**), also on the Escape key. It stops
+  the copy, the verification, or the conversion to a virtual disk format as
+  soon as possible. A stopped backup is not a complete copy.
 - **Verify after copy** (on by default, can be switched off): after the copy,
   the helper reads the source and the target again and compares every byte.
   You get a pass message with proof, or a fail message that names the first
@@ -82,7 +87,7 @@ This simulated copy changes nothing.
 
 ## How the copy works
 
-1. You pick source and target and click **Start Clone**.
+1. You pick source and target and click **Start Backup**, then confirm.
 2. macOS asks for an administrator password.
 3. The helper runs `diskutil unmountDisk force` on the target.
 4. `clonehelper` starts `caffeinate -i -m -s -w <pid>` so the Mac and its disks
@@ -154,6 +159,9 @@ The app saves the drive like this:
 The saved file is a complete disk with the same bytes as the source drive,
 including the partition table and the boot files. Use it as an **existing
 virtual disk** in a virtual machine.
+
+**Stop Save** stops the work at any point: the copy, the verification, or the
+conversion to a virtual disk format. A stopped save is not a complete image.
 
 ### Formats and the virtual machine apps that use them
 
