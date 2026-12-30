@@ -14,6 +14,11 @@ Runs on Apple silicon and Intel Macs (macOS 13 or later).
   marked. Drives on USB (for example in a docking station) get an
   **External USB** badge and show their USB serial number, so two drives of
   the same model can be told apart.
+- **Partitions and volumes in a tree**: under each drive, its partitions and
+  volumes are shown as indented sub-items, like sub-folders. Each row shows
+  the type, the size and where it is mounted. The arrow next to a drive shows
+  or hides its sub-items. Picking the drive (or any sub-item) picks the whole
+  drive, so every partition and volume is copied in one go.
 - **Source and target**: pick one drive to copy from and one drive to copy to.
 - **Format target**: erase the target with a partition map and format of your
   choice (GUID Partition Map or Master Boot Record; Free Space, ExFAT,
