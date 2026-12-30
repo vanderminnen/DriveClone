@@ -390,9 +390,13 @@ struct ContentView: View {
                       : "After the copy, read the source and the target again and compare every byte. Takes as long as a full read of both drives.")
 
             if model.isBusy && model.showsProgress {
-                Button(model.saveMode ? "Cancel Save" : "Cancel Copy") {
+                Button(model.saveMode ? "Stop Save" : "Stop Backup") {
                     model.cancelClone()
                 }
+                .keyboardShortcut(.cancelAction)
+                .help(model.saveMode
+                      ? "Stop the save. The partial file is not a complete image."
+                      : "Stop the backup. The target drive will not hold a complete copy.")
             } else if model.isBusy {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -421,14 +425,14 @@ struct ContentView: View {
                 Button {
                     showsCloneConfirm = true
                 } label: {
-                    Label("Start Clone", systemImage: "arrow.right.circle.fill")
+                    Label("Start Backup", systemImage: "arrow.right.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.cloneBlockReason != nil)
                 .keyboardShortcut(.defaultAction)
                 .alert(cloneAlertTitle, isPresented: $showsCloneConfirm) {
                     Button("Cancel", role: .cancel) {}
-                    Button("Erase and Clone", role: .destructive) {
+                    Button("Erase and Back Up", role: .destructive) {
                         model.performClone()
                     }
                 } message: {
@@ -439,7 +443,7 @@ struct ContentView: View {
     }
 
     private var cloneAlertTitle: String {
-        "Clone to \(model.target?.name ?? "the target drive")?"
+        "Start the backup to \(model.target?.name ?? "the target drive")?"
     }
 
     private var saveAlertTitle: String {
@@ -456,7 +460,7 @@ struct ContentView: View {
         return "The app writes a raw disk image of the drive (\(size)) to \(folder). It needs \(size) free space. If a file with this name exists, it is replaced."
     }
 
-    // The Start Clone and Save Image buttons show a confirmation alert. SwiftUI
+    // The Start Backup and Save Image buttons show a confirmation alert. SwiftUI
     // needs bindings, so they are kept here.
     @State private var showsCloneConfirm = false
     @State private var showsSaveConfirm = false
