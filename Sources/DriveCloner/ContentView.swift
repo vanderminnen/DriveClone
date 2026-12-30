@@ -166,8 +166,8 @@ struct ContentView: View {
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if model.imageFormat.needsConversion && model.qemuToolLabel == nil {
-                    Text("qemu-img was not found. Install UTM or QEMU (brew install qemu) to save this format. Raw disk image (.img) works now.")
+                if let missing = model.converterInstallMessage {
+                    Text(missing)
                         .font(.caption)
                         .foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -406,12 +406,16 @@ struct ContentView: View {
                 }
             } else if model.saveMode {
                 Button {
-                    showsSaveConfirm = true
+                    if model.converterInstallMessage != nil {
+                        showsUTMAlert = true
+                    } else {
+                        showsSaveConfirm = true
+                    }
                 } label: {
                     Label("Save Image", systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.saveBlockReason != nil)
+                .disabled(model.saveBlockReason != nil && model.converterInstallMessage == nil)
                 .keyboardShortcut(.defaultAction)
                 .alert(saveAlertTitle, isPresented: $showsSaveConfirm) {
                     Button("Cancel", role: .cancel) {}
@@ -440,6 +444,11 @@ struct ContentView: View {
                 }
             }
         }
+        .alert("Install UTM first", isPresented: $showsUTMAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.converterInstallMessage ?? "")
+        }
     }
 
     private var cloneAlertTitle: String {
@@ -464,6 +473,7 @@ struct ContentView: View {
     // needs bindings, so they are kept here.
     @State private var showsCloneConfirm = false
     @State private var showsSaveConfirm = false
+    @State private var showsUTMAlert = false
 
     // MARK: - Log
 
