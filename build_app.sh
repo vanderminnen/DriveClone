@@ -47,6 +47,7 @@ place() { # $1 = binary name, $2 = destination folder
 place DriveCloner "$STAGE/Contents/MacOS"
 place clonehelper "$STAGE/Contents/Resources"
 place qemulaunch "$STAGE/Contents/Resources"
+cp Resources/AppIcon.icns "$STAGE/Contents/Resources/AppIcon.icns"
 
 cat > "$STAGE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -57,6 +58,8 @@ cat > "$STAGE/Contents/Info.plist" <<'PLIST'
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>DriveCloner</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.local.DriveCloner</string>
     <key>CFBundleInfoDictionaryVersion</key>
