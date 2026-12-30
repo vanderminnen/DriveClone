@@ -241,11 +241,13 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity)
                     }
                     ForEach(model.disks) { disk in
-                        DiskRow(
+                        DiskGroupRow(
                             disk: disk,
                             isSelected: selectedID(isTarget: isTarget) == disk.id,
                             isEnabled: !(isTarget && disk.isBootDisk),
                             badges: badges(for: disk, isTarget: isTarget),
+                            isExpanded: !collapsedDisks.contains(disk.id),
+                            onToggle: { toggleExpanded(disk.id) },
                             onSelect: {
                                 if isTarget { model.selectTarget(disk) } else { model.selectSource(disk) }
                             }
@@ -254,7 +256,7 @@ struct ContentView: View {
                 }
                 .padding(4)
             }
-            .frame(height: 200)
+            .frame(height: 250)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
         }
@@ -263,6 +265,15 @@ struct ContentView: View {
 
     private func selectedID(isTarget: Bool) -> String? {
         isTarget ? model.targetID : model.sourceID
+    }
+
+    /// Shows or hides the partitions and volumes under a drive.
+    private func toggleExpanded(_ id: String) {
+        if collapsedDisks.contains(id) {
+            collapsedDisks.remove(id)
+        } else {
+            collapsedDisks.insert(id)
+        }
     }
 
     private func badges(for disk: DiskInfo, isTarget: Bool) -> [DiskBadge] {
@@ -474,6 +485,7 @@ struct ContentView: View {
     @State private var showsCloneConfirm = false
     @State private var showsSaveConfirm = false
     @State private var showsUTMAlert = false
+    @State private var collapsedDisks: Set<String> = []
 
     // MARK: - Log
 
@@ -553,74 +565,179 @@ struct NoticeRow: View {
 
 // MARK: - Drive row
 
-struct DiskRow: View {
+/// One drive in the list. Its partitions and volumes appear under it as
+/// sub-items, like sub-folders. Picking the drive picks all of them, and
+/// picking a sub-item also picks the whole drive.
+struct DiskGroupRow: View {
     let disk: DiskInfo
     let isSelected: Bool
     let isEnabled: Bool
     let badges: [DiskBadge]
+    let isExpanded: Bool
+    let onToggle: () -> Void
+    let onSelect: () -> Void
+
+    private var hasChildren: Bool { !disk.partitions.isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 2) {
+                Button(action: onToggle) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 18, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasChildren)
+                .opacity(hasChildren ? 1 : 0)
+                .help(isExpanded ? "Hide the partitions and volumes of this drive." : "Show the partitions and volumes of this drive.")
+
+                Button(action: onSelect) {
+                    HStack(alignment: .top, spacing: 9) {
+                        Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                            .font(.title3)
+                            .foregroundColor(isSelected ? .accentColor : .secondary)
+                            .padding(.top, 1)
+                        IconTile(systemName: disk.isInternal ? "internaldrive.fill" : "externaldrive.fill",
+                                 color: disk.isInternal ? .secondary : .blue,
+                                 size: 34)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(disk.name)
+                                .font(.body.weight(.semibold))
+                                .lineLimit(1)
+                            Text("\(disk.sizeText) · \(disk.locationText) · \(disk.contentText)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                            if isSelected && hasChildren {
+                                Text("Whole drive selected: every partition and volume is copied.")
+                                    .font(.caption)
+                                    .foregroundColor(.accentColor)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else if hasChildren && !isExpanded {
+                                Text(disk.partitionSummary)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            if let serial = disk.serialText {
+                                Text("Serial: \(serial)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            if !badges.isEmpty {
+                                HStack(spacing: 4) {
+                                    ForEach(badges) { badge in
+                                        Text(badge.text)
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(badge.color.opacity(0.18))
+                                            .foregroundColor(badge.color)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(9)
+                    .contentShape(Rectangle())
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(isSelected ? Color.accentColor.opacity(0.6) : Color.clear)
+                    )
+                    .opacity(isEnabled ? 1 : 0.45)
+                }
+                .buttonStyle(.plain)
+                .disabled(!isEnabled)
+            }
+
+            if isExpanded && hasChildren {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(disk.partitions) { partition in
+                        DiskChildRow(
+                            icon: "rectangle.split.2x1",
+                            title: partition.name,
+                            detail: partition.detailText,
+                            isSelected: isSelected,
+                            isEnabled: isEnabled,
+                            level: 1,
+                            onSelect: onSelect
+                        )
+                        ForEach(partition.volumes) { volume in
+                            DiskChildRow(
+                                icon: "folder.fill",
+                                title: volume.name,
+                                detail: volume.detailText,
+                                isSelected: isSelected,
+                                isEnabled: isEnabled,
+                                level: 2,
+                                onSelect: onSelect
+                            )
+                        }
+                    }
+                }
+                .padding(.bottom, 4)
+            }
+        }
+    }
+}
+
+// MARK: - Partition and volume row
+
+/// A partition or volume under a drive. Clicking it selects the whole drive.
+struct DiskChildRow: View {
+    let icon: String
+    let title: String
+    let detail: String
+    let isSelected: Bool
+    let isEnabled: Bool
+    let level: Int
     let onSelect: () -> Void
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(alignment: .top, spacing: 9) {
-                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                    .font(.title3)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.caption)
                     .foregroundColor(isSelected ? .accentColor : .secondary)
-                    .padding(.top, 1)
-                IconTile(systemName: disk.isInternal ? "internaldrive.fill" : "externaldrive.fill",
-                         color: disk.isInternal ? .secondary : .blue,
-                         size: 34)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(disk.name)
-                        .font(.body.weight(.semibold))
-                        .lineLimit(1)
-                    Text("\(disk.sizeText) · \(disk.locationText) · \(disk.contentText)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                    if !disk.volumes.isEmpty {
-                        Text("Mounted: \(disk.volumes.joined(separator: ", "))")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-                    if let serial = disk.serialText {
-                        Text("Serial: \(serial)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    if !badges.isEmpty {
-                        HStack(spacing: 4) {
-                            ForEach(badges) { badge in
-                                Text(badge.text)
-                                    .font(.caption2.weight(.medium))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(badge.color.opacity(0.18))
-                                    .foregroundColor(badge.color)
-                                    .clipShape(Capsule())
-                            }
-                        }
-                    }
-                }
+                Image(systemName: icon)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .frame(width: 15)
+                Text(title)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(9)
+            .padding(.vertical, 3)
+            .padding(.trailing, 8)
+            .padding(.leading, level >= 2 ? 16 : 0)
             .contentShape(Rectangle())
             .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isSelected ? Color.accentColor.opacity(0.6) : Color.clear)
-            )
-            .opacity(isEnabled ? 1 : 0.45)
         }
         .buttonStyle(.plain)
+        .padding(.leading, 26)
         .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.45)
+        .help("Selects the whole drive, including every partition and volume.")
     }
 }
 
