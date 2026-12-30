@@ -71,12 +71,22 @@ final class AppModel: ObservableObject {
         return "The target has mounted volumes (\(t.volumes.joined(separator: ", "))). They are unmounted before the copy starts."
     }
 
+    /// Plain message shown when the chosen format needs a converter that this
+    /// Mac does not have. The user must install UTM first.
+    /// Nil when the source or the file name is missing, so those are fixed first.
+    var converterInstallMessage: String? {
+        guard source != nil, imageDestination != nil,
+              imageFormat.needsConversion,
+              PrivilegedRunner.qemuTool() == nil else { return nil }
+        return "To save an image file, install UTM first. Get it from mac.getutm.app. Then try again."
+    }
+
     /// Returns why the image save cannot start, or nil when it can start.
     var saveBlockReason: String? {
         guard let s = source else { return "Choose a source drive." }
         guard let destination = imageDestination else { return "Choose where to save the image file." }
-        if imageFormat.needsConversion && PrivilegedRunner.qemuTool() == nil {
-            return "To save a \(imageFormat.shortName) file, this Mac needs qemu-img. It was not found. Install UTM, or run: brew install qemu. Or choose Raw disk image (.img)."
+        if let missing = converterInstallMessage {
+            return missing
         }
         if let free = Self.availableSpace(at: destination), free < neededSpace(for: s) {
             let needed = ByteCountFormatter.string(fromByteCount: neededSpace(for: s), countStyle: .file)
