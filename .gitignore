@@ -1,0 +1,12 @@
+# Build results
+.build/
+build/
+*.xcodeproj/
+DerivedData/
+
+# macOS
+.DS_Store
+
+# Editor and tool state
+.freebuff/
+*.xcuserstate
