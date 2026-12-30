@@ -194,8 +194,10 @@ The converted formats need `qemu-img`:
   `qemu-img` in `/opt/homebrew/bin` or `/usr/local/bin`.
 - If QEMU is not installed but UTM.app is, the app uses the `qemu-img` library
   that comes inside UTM.app, through the small `qemulaunch` helper.
-- If neither is found, the format picker still lists all formats, the app
-  says that `qemu-img` is missing, and Raw disk image (.img) works now.
+- If neither is found, the format picker still lists all formats. When you
+  click **Save Image**, the app stops before the save starts and shows a plain
+  message: install UTM first from `mac.getutm.app`, then try again. Raw disk
+  image (.img) works without UTM.
 
 The app needs the drive size in free space for a raw image, and about twice
 the drive size for a converted format, because the raw copy and the converted
