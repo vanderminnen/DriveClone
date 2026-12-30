@@ -121,6 +121,8 @@ enum PrivilegedRunner {
     ///   removed. If the conversion fails, the raw part is kept.
     ///
     /// The root-written files are given back to the user (ownerUID:ownerGID).
+    /// A stop request is honoured during the copy, the verification and the
+    /// conversion.
     ///
     /// Exit codes: 0 = saved, 2 = copy or verify error, 3 = cancelled,
     /// 4 = verification failed, 5 = conversion to the VM format failed.
@@ -151,16 +153,27 @@ enum PrivilegedRunner {
             lines.append("if [ $rc -eq 0 ]; then")
             // Tell the app that the slow conversion step has started.
             lines.append("    printf 'state=converting\\ncopied=0\\ntotal=0\\n' > \(quotedStatus)")
-            lines.append("    \(qemu.commandPrefix) convert -f raw -O \(format.rawValue) \(quotedRaw) \(quotedDestination)")
+            // Run the conversion in the background so a stop request can
+            // end it early. Without a stop request this just waits for it.
+            lines.append("    \(qemu.commandPrefix) convert -f raw -O \(format.rawValue) \(quotedRaw) \(quotedDestination) &")
+            lines.append("    qpid=$!")
+            lines.append("    while kill -0 \"$qpid\" 2>/dev/null; do")
+            lines.append("        if [ -f \(quotedStop) ]; then")
+            lines.append("            kill \"$qpid\" 2>/dev/null")
+            lines.append("            sleep 0.3")
+            lines.append("            kill -9 \"$qpid\" 2>/dev/null")
+            lines.append("            break")
+            lines.append("        fi")
+            lines.append("        sleep 0.3")
+            lines.append("    done")
+            lines.append("    wait \"$qpid\"")
             lines.append("    rc=$?")
             lines.append("    if [ -f \(quotedDestination) ]; then /usr/sbin/chown \(owner) \(quotedDestination); fi")
-            lines.append("    if [ $rc -eq 0 ]; then")
-            lines.append("        if [ -f \(quotedStop) ]; then")
-            lines.append("            rm -f \(quotedDestination)")
-            lines.append("            rc=3")
-            lines.append("        else")
-            lines.append("            rm -f \(quotedRaw)")
-            lines.append("        fi")
+            lines.append("    if [ -f \(quotedStop) ]; then")
+            lines.append("        rm -f \(quotedDestination)")
+            lines.append("        if [ $rc -eq 0 ] || [ $rc -gt 128 ]; then rc=3; fi")
+            lines.append("    elif [ $rc -eq 0 ]; then")
+            lines.append("        rm -f \(quotedRaw)")
             lines.append("    else")
             lines.append("        rc=5")
             lines.append("    fi")
