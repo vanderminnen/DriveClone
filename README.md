@@ -85,6 +85,21 @@ open -a build/DriveCloner.app --args --preview-progress
 
 This simulated copy changes nothing.
 
+## Make an installer for macOS
+
+```sh
+bash make_installer.sh
+```
+
+This builds the app and packs it with an Applications link into
+`build/DriveCloner-1.0.dmg`. Open the file and drag **DriveCloner** onto
+**Applications**. The app is signed ad hoc, not with an Apple Developer
+certificate. On another Mac, right-click the app and choose **Open** the
+first time.
+
+Drive Cloner runs on macOS only. It uses macOS tools (`diskutil`, `osascript`,
+SwiftUI) and cannot run on Windows or Linux.
+
 ## How the copy works
 
 1. You pick source and target and click **Start Backup**, then confirm.
@@ -307,4 +322,6 @@ Sources/DriveCloner/          SwiftUI app
 Sources/clonehelper/main.swift  root helper: raw copy, status file, stop file
 Sources/qemulaunch/main.c     launcher that runs UTM's qemu-img library
 build_app.sh                  builds and packages DriveCloner.app
+make_installer.sh             builds the macOS installer build/DriveCloner-1.0.dmg
+Resources/AppIcon.icns        app icon (grey and neon green, optional for the build)
 ```
