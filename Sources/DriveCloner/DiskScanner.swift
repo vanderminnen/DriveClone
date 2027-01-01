@@ -71,8 +71,19 @@ enum DiskScanner {
             guard entry["APFSPhysicalStores"] == nil,
                   let id = entry["DeviceIdentifier"] as? String else { continue }
             guard let info = infoForDisk(id) else { continue }
-            guard isTrue(info["WholeDisk"]),
-                  (info["VirtualOrPhysical"] as? String) == "Physical" else { continue }
+            let wholeDisk = info["WholeDisk"] == nil ? true : isTrue(info["WholeDisk"])
+            guard wholeDisk else { continue }
+            let virtualOrPhysical = (info["VirtualOrPhysical"] as? String) ?? ""
+            let rawBus = (info["BusProtocol"] as? String) ?? ""
+            let contentRaw = (info["Content"] as? String) ?? ""
+            let usbInfo = usbMap[id]
+            let bus = rawBus.isEmpty && usbInfo != nil ? "USB" : rawBus
+            // Skip disk images and other virtual disks, but keep every physical
+            // drive and every drive that the USB list knows about.
+            let isDiskImage = bus == "Disk Image" || contentRaw == "Disk Image" || contentRaw == "Apple_Disk_Image"
+                || (virtualOrPhysical == "Virtual" && usbInfo == nil && bus.uppercased() != "USB")
+            if isDiskImage { continue }
+            if virtualOrPhysical != "Physical" && usbInfo == nil && bus.uppercased() != "USB" { continue }
 
             var volumes: [String] = []
             var partitions: [DiskPartition] = []
@@ -81,8 +92,15 @@ enum DiskScanner {
                     guard let dev = partition["DeviceIdentifier"] as? String else { continue }
                     let pSize = int64(partition["Size"]) ?? 0
                     let pContent = (partition["Content"] as? String) ?? ""
+                    // Ask diskutil for the file system name (ExFAT, NTFS, ext4,
+                    // and so on). APFS containers have no file system of their own.
+                    let partInfo: [String: Any]? = (pContent == "Apple_APFS" || pContent == "Apple_APFS_Container")
+                        ? nil : infoForDisk(dev)
+                    let pFilesystem = nonEmpty(partInfo?["FilesystemName"] as? String)
                     let pMount = nonEmpty(partition["MountPoint"] as? String)
+                        ?? nonEmpty(partInfo?["MountPoint"] as? String)
                     let pName = nonEmpty(partition["VolumeName"] as? String)
+                        ?? nonEmpty(partInfo?["VolumeName"] as? String)
 
                     var childVolumes: [DiskVolume] = []
                     if let nested = partition["Volumes"] as? [[String: Any]] {
@@ -103,12 +121,13 @@ enum DiskScanner {
                         }
                     }
 
-                    let title = pName ?? DiskContent.friendly(pContent)
+                    let title = pName ?? DiskContent.friendly(pContent, filesystem: pFilesystem)
                     partitions.append(DiskPartition(
                         id: dev,
                         name: title,
                         size: pSize,
                         content: pContent,
+                        filesystem: pFilesystem,
                         mountPoint: childVolumes.isEmpty ? pMount : nil,
                         volumes: childVolumes
                     ))
@@ -129,8 +148,7 @@ enum DiskScanner {
             let name = nonEmpty(info["MediaName"] as? String)
                 ?? nonEmpty(info["VolumeName"] as? String)
                 ?? "Unknown drive"
-            let bus = (info["BusProtocol"] as? String) ?? ""
-            let internalDisk = isTrue(info["Internal"])
+            let internalDisk = usbInfo == nil && isTrue(info["Internal"])
             let removable = isTrue(info["RemovableMedia"]) || isTrue(info["Ejectable"])
             let writable = info["WritableMedia"] == nil ? true : isTrue(info["WritableMedia"])
             let content = (info["Content"] as? String) ?? (entry["Content"] as? String) ?? ""
@@ -147,8 +165,8 @@ enum DiskScanner {
                 volumes: volumes,
                 partitions: partitions,
                 isWritable: writable,
-                usbSerial: usbMap[id]?.serial,
-                usbLocation: usbMap[id]?.location
+                usbSerial: usbInfo?.serial,
+                usbLocation: usbInfo?.location
             ))
         }
 
@@ -191,11 +209,12 @@ enum DiskScanner {
         return dict
     }
 
-    /// diskutil info with one retry: a drive in a USB dock can be slow to wake.
+    /// diskutil info with retries: a USB stick or a drive in a USB dock can be
+    /// slow to wake when the scan starts.
     private static func infoForDisk(_ id: String) -> [String: Any]? {
-        for attempt in 0..<2 {
+        for attempt in 0..<4 {
             if let info = try? plist(["info", "-plist", "/dev/\(id)"]) { return info }
-            if attempt == 0 { usleep(400_000) }
+            if attempt < 3 { usleep(350_000) }
         }
         return nil
     }

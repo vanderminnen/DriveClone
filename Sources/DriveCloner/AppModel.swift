@@ -32,13 +32,23 @@ final class AppModel: ObservableObject {
     // Options
     @Published var verifyAfterCopy = true
 
-    // Save to image file
-    @Published var saveMode = false
+    // Work mode
+    @Published private(set) var workMode: WorkMode = .clone
     @Published var imageFormat: ImageFormat = .raw
     @Published var imageDestination: URL?
+    @Published var usbUseImageSource = false
+    @Published var usbSourceImage: URL?
+    @Published private(set) var usbImageBytes: Int64?
+    @Published private(set) var usbImageLoading = false
+    @Published private(set) var usbImageError: String?
+
+    var saveMode: Bool { workMode == .saveImage }
+    var usbCopyMode: Bool { workMode == .usbCopy }
 
     private var didInitialScan = false
     private var isImageJob = false
+    private var isUSBJob = false
+    private var isUSBImageJob = false
     private var previewTask: Task<Void, Never>?
     private var lastSample: (date: Date, bytes: Int64)?
     private var activeStopURL: URL?
@@ -48,6 +58,11 @@ final class AppModel: ObservableObject {
 
     var source: DiskInfo? { disks.first { $0.id == sourceID } }
     var target: DiskInfo? { disks.first { $0.id == targetID } }
+
+    /// Drives shown in the target list. For a USB stick copy only external USB drives qualify.
+    var targetDisks: [DiskInfo] {
+        usbCopyMode ? disks.filter { $0.isUSBStick } : disks
+    }
 
     /// Returns why the copy cannot start, or nil when it can start.
     var cloneBlockReason: String? {
@@ -60,7 +75,37 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    /// Returns why the USB stick copy cannot start, or nil when it can start.
+    var usbBlockReason: String? {
+        if usbUseImageSource {
+            guard let image = usbSourceImage else { return "Choose a .iso or .dmg image file." }
+            if usbImageLoading { return "Reading the image file…" }
+            if let error = usbImageError { return error }
+            guard let size = usbImageBytes, size > 0 else { return "Could not read the image file size." }
+            guard let t = target else { return "Choose a USB stick. Connect a USB stick and click Scan Again." }
+            if !t.isUSBStick { return "The target must be an external USB stick or USB drive." }
+            if t.isBootDisk { return "The target is the drive this Mac started from. Choose a different USB stick." }
+            if imageIsOn(image, target: t) {
+                return "The image file is on the USB stick you selected. The stick is erased before the flash. Choose an image file on another drive."
+            }
+            if t.size < size {
+                return "The USB stick is smaller than the image file. Use a USB stick that is the same size or larger."
+            }
+            if !t.isWritable { return "The USB stick is read-only." }
+            return nil
+        }
+        guard let s = source else { return "Choose a source drive." }
+        guard let t = target else { return "Choose a USB stick. Connect a USB stick and click Scan Again." }
+        if !t.isUSBStick { return "The target must be an external USB stick or USB drive." }
+        if s.id == t.id { return "The source and the target are the same drive. Choose a different USB stick." }
+        if t.isBootDisk { return "The target is the drive this Mac started from. Choose a different USB stick." }
+        if t.size < s.size { return "The USB stick is smaller than the source drive. Use a USB stick that is the same size or larger." }
+        if !t.isWritable { return "The USB stick is read-only." }
+        return nil
+    }
+
     var sourceWarning: String? {
+        guard !(usbCopyMode && usbUseImageSource) else { return nil }
         guard let s = source, s.isBootDisk, !isBusy else { return nil }
         return "This Mac started from the source drive. Files can change on it while the copy runs. Quit other apps first for a cleaner copy."
     }
@@ -107,16 +152,76 @@ final class AppModel: ObservableObject {
 
     /// Returns why the current action cannot start, or nil when it can start.
     var startBlockReason: String? {
-        saveMode ? saveBlockReason : cloneBlockReason
+        switch workMode {
+        case .clone: return cloneBlockReason
+        case .saveImage: return saveBlockReason
+        case .usbCopy: return usbBlockReason
+        }
     }
-
-    /// Label of the tool that converts to VM formats, or nil when none was found.
-    var qemuToolLabel: String? { PrivilegedRunner.qemuTool()?.label }
 
     /// Free space in the folder of the chosen image file, as text.
     var freeSpaceText: String? {
         guard let destination = imageDestination, let free = Self.availableSpace(at: destination) else { return nil }
         return ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+    }
+
+    /// Size of the chosen USB source image, as text.
+    var usbImageSizeText: String? {
+        guard let url = usbSourceImage else { return nil }
+        if usbImageLoading { return "Reading image size…" }
+        guard usbImageError == nil, let size = usbImageBytes, size > 0 else { return nil }
+        let kind = url.pathExtension.lowercased() == "iso" ? "File size" : "Image size"
+        return "\(kind): \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"
+    }
+
+    /// True when the image file sits on a mounted volume of the target disk.
+    /// That disk is unmounted before flashing, so the file would disappear.
+    private func imageIsOn(_ image: URL, target: DiskInfo) -> Bool {
+        let path = image.standardizedFileURL.path
+        var mounts: [String] = []
+        for partition in target.partitions {
+            if let mount = partition.mountPoint { mounts.append(mount) }
+            for volume in partition.volumes {
+                if let mount = volume.mountPoint { mounts.append(mount) }
+            }
+        }
+        for mount in mounts where mount != "/" {
+            let base = mount.hasSuffix("/") ? String(mount.dropLast()) : mount
+            if path == base || path.hasPrefix(base + "/") { return true }
+        }
+        return false
+    }
+
+    private static func fileSize(of url: URL) -> Int64? {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize else { return nil }
+        return Int64(size)
+    }
+
+    /// Raw size of the image content. For an .iso this is the file size. For a
+    /// .dmg this asks hdiutil for the unpacked size, because the .dmg file is
+    /// usually compressed. Returns nil when the size cannot be read.
+    private static func imageContentSize(for url: URL) async -> Int64? {
+        if url.pathExtension.lowercased() != "dmg" { return fileSize(of: url) }
+        guard let result = try? await PrivilegedRunner.runToolStdout("/usr/bin/hdiutil", ["imageinfo", "-plist", url.path]),
+              result.exitCode == 0,
+              let data = result.output.data(using: .utf8),
+              let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let size = findTotalBytes(object), size > 0 else { return nil }
+        return size
+    }
+
+    private static func findTotalBytes(_ object: Any) -> Int64? {
+        if let dict = object as? [String: Any] {
+            if let number = dict["Total Bytes"] as? NSNumber { return number.int64Value }
+            for value in dict.values {
+                if let found = findTotalBytes(value) { return found }
+            }
+        } else if let array = object as? [Any] {
+            for value in array {
+                if let found = findTotalBytes(value) { return found }
+            }
+        }
+        return nil
     }
 
     private static func availableSpace(at url: URL) -> Int64? {
@@ -139,13 +244,64 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    // MARK: - Save to image file options
+    // MARK: - Work mode
 
-    func setSaveMode(_ value: Bool) {
-        guard !isBusy, saveMode != value else { return }
-        saveMode = value
+    func setWorkMode(_ mode: WorkMode) {
+        guard !isBusy, workMode != mode else { return }
+        workMode = mode
         resultMessage = nil
         isError = false
+        if mode == .usbCopy, let t = target, !t.isUSBStick {
+            targetID = nil
+        }
+    }
+
+    func setUSBSourceKind(useImage: Bool) {
+        guard !isBusy, usbUseImageSource != useImage else { return }
+        usbUseImageSource = useImage
+        resultMessage = nil
+        isError = false
+    }
+
+    func chooseUSBImageSource() {
+        guard !isBusy else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose the Image File"
+        panel.message = "Choose a .iso or .dmg file to flash to the USB stick."
+        panel.prompt = "Choose"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var types: [UTType] = []
+        for ext in ["iso", "dmg"] {
+            if let type = UTType(filenameExtension: ext) { types.append(type) }
+        }
+        panel.allowedContentTypes = types.isEmpty ? [.data] : types
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setUSBImage(url)
+    }
+
+    /// Sets the image file used for a USB flash, for example after a download.
+    func setUSBImage(_ url: URL) {
+        usbUseImageSource = true
+        usbSourceImage = url
+        usbImageBytes = nil
+        usbImageError = nil
+        usbImageLoading = true
+        resultMessage = nil
+        isError = false
+        Task {
+            let size = await Self.imageContentSize(for: url)
+            guard usbSourceImage == url else { return }
+            usbImageLoading = false
+            if let size = size, size > 0 {
+                usbImageBytes = size
+                usbImageError = nil
+            } else {
+                usbImageBytes = nil
+                usbImageError = "Could not read the image file. Check that it is a valid .iso or .dmg file."
+            }
+        }
     }
 
     func setImageFormat(_ format: ImageFormat) {
@@ -217,10 +373,13 @@ final class AppModel: ObservableObject {
         disks = result.disks
         if let id = sourceID, !disks.contains(where: { $0.id == id }) { sourceID = nil }
         if let id = targetID, !disks.contains(where: { $0.id == id }) { targetID = nil }
+        if let id = targetID, disks.first(where: { $0.id == id })?.isBootDisk == true { targetID = nil }
+        if usbCopyMode, let id = targetID, disks.first(where: { $0.id == id })?.isUSBStick != true {
+            targetID = nil
+        }
         if !didInitialScan {
             didInitialScan = true
             if sourceID == nil { sourceID = result.bootDiskID ?? disks.first?.id }
-            if let id = targetID, disks.first(where: { $0.id == id })?.isBootDisk == true { targetID = nil }
         }
     }
 
@@ -232,6 +391,7 @@ final class AppModel: ObservableObject {
 
     func selectTarget(_ disk: DiskInfo) {
         guard !isBusy, !disk.isBootDisk else { return }
+        if usbCopyMode && !disk.isUSBStick { return }
         targetID = disk.id
         resultMessage = nil
     }
@@ -333,9 +493,13 @@ final class AppModel: ObservableObject {
     // MARK: - Clone
 
     func performClone() {
-        guard !isBusy, cloneBlockReason == nil, let s = source, let t = target else { return }
+        let usbJob = usbCopyMode
+        let block = usbJob ? usbBlockReason : cloneBlockReason
+        guard !isBusy, block == nil, !(usbJob && usbUseImageSource), let s = source, let t = target else { return }
 
         isImageJob = false
+        isUSBJob = usbJob
+        isUSBImageJob = false
         isBusy = true
         showsProgress = true
         isError = false
@@ -365,7 +529,7 @@ final class AppModel: ObservableObject {
         )
 
         log("Source: \(s.name) (\(s.rawDeviceNode), \(s.sizeText))")
-        log("Target: \(t.name) (\(t.rawDeviceNode), \(t.sizeText))")
+        log("\(usbJob ? "USB stick" : "Target"): \(t.name) (\(t.rawDeviceNode), \(t.sizeText))")
         log("Verify after copy: \(verify ? "on" : "off").")
         log("Waiting for administrator approval…")
 
@@ -388,36 +552,63 @@ final class AppModel: ObservableObject {
                 if result.exitCode == 0 {
                     progress = 1
                     copiedBytes = totalBytes
-                    busyTitle = verify ? "Verification passed" : "Copy finished"
-                    let ejectHint = t.isInternal ? "" : " Click Eject Target before you remove it from the dock."
-                    if verify {
-                        log("Verification passed. Source and target are identical.")
-                        resultMessage = "Clone finished. Verification passed: the source and the target drives are identical, bit for bit." + ejectHint
+                    if usbJob {
+                        busyTitle = verify ? "Verification passed" : "USB copy finished"
+                        let ejectHint = " Click Eject Target before you remove the USB stick."
+                        let note = " This is a plain copy of the source drive. The app does not add boot files or make the stick start a Mac."
+                        if verify {
+                            log("Verification passed. Source and USB stick are identical.")
+                            resultMessage = "USB stick copy finished. Verification passed: the source and the USB stick are identical, bit for bit." + note + ejectHint
+                        } else {
+                            log("USB stick copy finished.")
+                            resultMessage = "USB stick copy finished. The USB stick holds a complete block-by-block copy of the source drive." + note + ejectHint
+                        }
                     } else {
-                        log("Clone finished.")
-                        resultMessage = "Clone finished. The target drive holds a complete block-by-block copy of the source drive." + ejectHint
+                        busyTitle = verify ? "Verification passed" : "Copy finished"
+                        let ejectHint = t.isInternal ? "" : " Click Eject Target before you remove it from the dock."
+                        if verify {
+                            log("Verification passed. Source and target are identical.")
+                            resultMessage = "Clone finished. Verification passed: the source and the target drives are identical, bit for bit." + ejectHint
+                        } else {
+                            log("Clone finished.")
+                            resultMessage = "Clone finished. The target drive holds a complete block-by-block copy of the source drive." + ejectHint
+                        }
                     }
                     isError = false
                 } else if result.exitCode == 4 {
                     busyTitle = ""
-                    log("Verification failed: the target does not match the source.")
-                    resultMessage = "Verification failed: the target does not match the source. Do not use this copy. See the activity log for the first byte that differs."
+                    if usbJob {
+                        log("Verification failed: the USB stick does not match the source.")
+                        resultMessage = "Verification failed: the USB stick does not match the source. Do not use this copy. See the activity log for the first byte that differs."
+                    } else {
+                        log("Verification failed: the target does not match the source.")
+                        resultMessage = "Verification failed: the target does not match the source. Do not use this copy. See the activity log for the first byte that differs."
+                    }
                     isError = true
                 } else if result.exitCode == 3 {
                     busyTitle = ""
-                    log("Clone cancelled.")
-                    resultMessage = verify
-                        ? "Cancelled. The target drive is not a verified copy of the source drive."
-                        : "Clone cancelled. The target drive does not hold a complete copy."
+                    if usbJob {
+                        log("USB stick copy cancelled.")
+                        resultMessage = "Cancelled. The USB stick does not hold a complete copy."
+                    } else {
+                        log("Clone cancelled.")
+                        resultMessage = verify
+                            ? "Cancelled. The target drive is not a verified copy of the source drive."
+                            : "Clone cancelled. The target drive does not hold a complete copy."
+                    }
                     isError = false
                 } else {
                     busyTitle = ""
-                    log("Clone failed with exit code \(result.exitCode).")
+                    log("\(usbJob ? "USB stick copy" : "Clone") failed with exit code \(result.exitCode).")
                     let dock = s.isExternalUSB || t.isExternalUSB
                     let hint = dock
                         ? "Check the docking station cable, its power supply and that both drives sit fully in their slots."
                         : "Check the drive cable and connection."
-                    resultMessage = "Clone failed. The target drive does not hold a complete copy. \(hint) Then click Scan Again and try again. See the activity log."
+                    if usbJob {
+                        resultMessage = "Copying to the USB stick failed. The USB stick does not hold a complete copy. \(hint) Then click Scan Again and try again. See the activity log."
+                    } else {
+                        resultMessage = "Clone failed. The target drive does not hold a complete copy. \(hint) Then click Scan Again and try again. See the activity log."
+                    }
                     isError = true
                 }
             } catch {
@@ -428,6 +619,123 @@ final class AppModel: ObservableObject {
             activeStopURL = nil
             PrivilegedRunner.activeStopFile = nil
             try? FileManager.default.removeItem(at: dir)
+            isImageJob = false
+            isUSBJob = false
+            isUSBImageJob = false
+            isBusy = false
+            showsProgress = false
+            scan()
+        }
+    }
+
+    // MARK: - Copy an image file (.dmg / .iso) to a USB stick
+
+    func performUSBImageCopy() {
+        guard !isBusy, usbBlockReason == nil, let image = usbSourceImage, let t = target else { return }
+
+        isImageJob = false
+        isUSBJob = true
+        isUSBImageJob = true
+        isBusy = true
+        showsProgress = true
+        isError = false
+        resultMessage = nil
+        busyTitle = "Waiting for administrator approval…"
+        copiedBytes = 0
+        totalBytes = usbImageBytes ?? Self.fileSize(of: image) ?? 0
+        progress = 0
+        speed = 0
+        lastSample = nil
+        lastStatusState = ""
+
+        let dir = PrivilegedRunner.makeJobDir()
+        let statusURL = dir.appendingPathComponent("status")
+        let stopURL = dir.appendingPathComponent("stop")
+        activeStopURL = stopURL
+        PrivilegedRunner.activeStopFile = stopURL
+
+        let verify = verifyAfterCopy
+        let script = PrivilegedRunner.usbImageScript(
+            imagePath: image.path,
+            target: t.rawDeviceNode,
+            helper: PrivilegedRunner.helperPath(),
+            statusFile: statusURL,
+            stopFile: stopURL,
+            verifyAfterCopy: verify
+        )
+
+        log("Image file: \(image.path)")
+        log("USB stick: \(t.name) (\(t.rawDeviceNode), \(t.sizeText))")
+        log("Mode: flash the image byte for byte to the USB stick.")
+        log("Verify after flash: \(verify ? "on" : "off").")
+        log("Waiting for administrator approval…")
+
+        let pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if Task.isCancelled { break }
+                if let status = CloneStatus(url: statusURL) {
+                    self?.apply(status)
+                }
+            }
+        }
+
+        Task {
+            do {
+                let result = try await PrivilegedRunner.runScript(script, workDir: dir)
+                pollTask.cancel()
+                if let status = CloneStatus(url: statusURL) { apply(status) }
+                if !result.output.isEmpty { log(result.output) }
+                if result.exitCode == 0 {
+                    progress = 1
+                    copiedBytes = totalBytes
+                    busyTitle = verify ? "Verification passed" : "USB flash finished"
+                    let ejectHint = " Click Eject Target before you remove the USB stick."
+                    let liveHint = " A bootable .iso or .dmg makes a bootable live USB stick."
+                    if verify {
+                        log("Flash verified. Image and USB stick are identical.")
+                        resultMessage = "USB flash finished. Verification passed: the image and the USB stick are identical, bit for bit." + liveHint + ejectHint
+                    } else {
+                        log("USB flash finished.")
+                        resultMessage = "USB flash finished. Every byte of the image was written to the USB stick." + liveHint + ejectHint
+                    }
+                    isError = false
+                } else if result.exitCode == 4 {
+                    busyTitle = ""
+                    log("Verification failed: the USB stick does not match the image file.")
+                    resultMessage = "Verification failed: the USB stick does not match the image file. Do not use this USB stick. See the activity log for the first byte that differs."
+                    isError = true
+                } else if result.exitCode == 3 {
+                    busyTitle = ""
+                    log("USB flash cancelled.")
+                    resultMessage = "Flash cancelled. The USB stick does not hold a complete image."
+                    isError = false
+                } else if result.exitCode == 6 {
+                    busyTitle = ""
+                    log("Could not open the image file: \(image.path)")
+                    resultMessage = "Could not open the image file. Check that it is a valid .iso or .dmg file, then try again. See the activity log."
+                    isError = true
+                } else {
+                    busyTitle = ""
+                    log("Flashing the image to the USB stick failed with exit code \(result.exitCode).")
+                    if result.output.localizedCaseInsensitiveContains("smaller than the source") {
+                        resultMessage = "The USB stick is too small for this image. Use a USB stick that is the same size or larger."
+                    } else {
+                        resultMessage = "Flashing the image to the USB stick failed. The USB stick does not hold a complete image. Check the USB stick connection and that it sits fully in its slot. Then click Scan Again and try again. See the activity log."
+                    }
+                    isError = true
+                }
+            } catch {
+                pollTask.cancel()
+                busyTitle = ""
+                handle(error)
+            }
+            activeStopURL = nil
+            PrivilegedRunner.activeStopFile = nil
+            try? FileManager.default.removeItem(at: dir)
+            isImageJob = false
+            isUSBJob = false
+            isUSBImageJob = false
             isBusy = false
             showsProgress = false
             scan()
@@ -437,9 +745,13 @@ final class AppModel: ObservableObject {
     func cancelClone() {
         guard let stopURL = activeStopURL else { return }
         busyTitle = "Cancelling…"
-        log(isImageJob
-            ? "Stop requested. Waiting for the save to stop…"
-            : "Stop requested. Waiting for the backup to stop…")
+        if isImageJob {
+            log("Stop requested. Waiting for the save to stop…")
+        } else if isUSBJob {
+            log(isUSBImageJob ? "Stop requested. Waiting for the USB flash to stop…" : "Stop requested. Waiting for the USB stick copy to stop…")
+        } else {
+            log("Stop requested. Waiting for the backup to stop…")
+        }
         try? "stop".write(to: stopURL, atomically: true, encoding: .utf8)
     }
 
@@ -452,6 +764,8 @@ final class AppModel: ObservableObject {
         if format.needsConversion && qemu == nil { return }
 
         isImageJob = true
+        isUSBJob = false
+        isUSBImageJob = false
         isBusy = true
         showsProgress = true
         isError = false
@@ -612,13 +926,23 @@ final class AppModel: ObservableObject {
         switch status.state {
         case "copying":
             if busyTitle != "Cancelling…" {
-                busyTitle = isImageJob ? "Saving image file…" : "Copying drive…"
+                if isImageJob {
+                    busyTitle = "Saving image file…"
+                } else if isUSBJob {
+                    busyTitle = isUSBImageJob ? "Flashing image to USB stick…" : "Copying to USB stick…"
+                } else {
+                    busyTitle = "Copying drive…"
+                }
             }
         case "verifying":
             if busyTitle != "Cancelling…" {
-                busyTitle = isImageJob
-                    ? "Verifying image (reading source and image file)…"
-                    : "Verifying copy (reading both drives)…"
+                if isImageJob {
+                    busyTitle = "Verifying image (reading source and image file)…"
+                } else if isUSBJob {
+                    busyTitle = isUSBImageJob ? "Verifying USB flash (reading image and USB stick)…" : "Verifying USB copy (reading both drives)…"
+                } else {
+                    busyTitle = "Verifying copy (reading both drives)…"
+                }
             }
         case "done":
             if isImageJob {
@@ -669,8 +993,10 @@ final class AppModel: ObservableObject {
     /// clone, without touching any drive.
     func startProgressPreview() {
         guard !isBusy, previewTask == nil else { return }
-        saveMode = false
+        workMode = .clone
         isImageJob = false
+        isUSBJob = false
+        isUSBImageJob = false
         isBusy = true
         showsProgress = true
         isError = false

@@ -91,6 +91,17 @@ enum PrivilegedRunner {
         "/usr/sbin/diskutil eraseDisk \(Shell.quote(spec.format)) \(Shell.quote(spec.name)) \(spec.scheme) \(Shell.quote(deviceNode))"
     }
 
+    /// Builds a diskutil verify or repair command for a whole disk (partition
+    /// map) or for a partition or volume (file system).
+    static func diskUtilityCommand(action: DiskToolAction, target: DiskToolTarget) -> String {
+        let verb: String
+        switch action {
+        case .verify: verb = target.isWholeDisk ? "verifyDisk" : "verifyVolume"
+        case .repair: verb = target.isWholeDisk ? "repairDisk" : "repairVolume"
+        }
+        return "/usr/sbin/diskutil \(verb) \(Shell.quote(target.deviceNode))"
+    }
+
     /// Unmounts the target drive, runs the raw copy helper and, when asked,
     /// runs the verify helper on the same two drives.
     /// The script exits with the code of the last step that ran:
@@ -106,6 +117,57 @@ enum PrivilegedRunner {
         if verifyAfterCopy {
             lines.append("if [ $rc -eq 0 ]; then")
             lines.append("    \(quotedHelper) verify \(common)")
+            lines.append("    rc=$?")
+            lines.append("fi")
+        }
+        lines.append("exit $rc")
+        return lines.joined(separator: "\n")
+    }
+
+    /// Flashes a disk image file (.iso or .dmg) to a USB stick device.
+    ///
+    /// An .iso file is written byte for byte (the same as `dd`). A .dmg file
+    /// is attached read-only as a disk device first, written from that device,
+    /// and detached again when the script ends (on success or on error).
+    /// A bootable ISO or DMG makes a bootable live USB stick.
+    /// Exit codes: 0 = flashed, 2 = copy or verify error, 3 = cancelled,
+    /// 4 = verification failed, 6 = the image file could not be opened.
+    static func usbImageScript(imagePath: String, target: String, helper: String,
+                               statusFile: URL, stopFile: URL, verifyAfterCopy: Bool) -> String {
+        let quotedHelper = Shell.quote(helper)
+        let quotedTarget = Shell.quote(target)
+        let quotedStatus = Shell.quote(statusFile.path)
+        let quotedStop = Shell.quote(stopFile.path)
+        let quotedImage = Shell.quote(imagePath)
+        let ext = (imagePath as NSString).pathExtension.lowercased()
+        var lines: [String] = []
+        lines.append("/usr/sbin/diskutil unmountDisk force \(quotedTarget)")
+        let sourceExpr: String
+        if ext == "dmg" {
+            // </dev/null stops hdiutil from waiting on a license prompt.
+            lines.append("attach_out=$(/usr/bin/hdiutil attach -nomount -readonly -noverify \(quotedImage) </dev/null 2>&1)")
+            lines.append("attach_rc=$?")
+            lines.append("if [ $attach_rc -ne 0 ]; then")
+            lines.append("    printf '%s\\n' \"$attach_out\"")
+            lines.append("    exit 6")
+            lines.append("fi")
+            lines.append("disk_dev=$(printf '%s\\n' \"$attach_out\" | awk '/^\\/dev\\/disk[0-9]+/ {print $1; exit}')")
+            lines.append("if [ -z \"$disk_dev\" ]; then")
+            lines.append("    printf '%s\\n' \"$attach_out\"")
+            lines.append("    exit 6")
+            lines.append("fi")
+            // Always detach the image when the script ends, even after a stop or error.
+            lines.append("trap '/usr/bin/hdiutil detach \"$disk_dev\" >/dev/null 2>&1 || true' 0")
+            lines.append("src_dev=$(printf '%s' \"$disk_dev\" | sed 's|/dev/disk|/dev/rdisk|')")
+            sourceExpr = "\"$src_dev\""
+        } else {
+            sourceExpr = quotedImage
+        }
+        lines.append("\(quotedHelper) copy \(sourceExpr) \(quotedTarget) \(quotedStatus) \(quotedStop)")
+        lines.append("rc=$?")
+        if verifyAfterCopy {
+            lines.append("if [ $rc -eq 0 ]; then")
+            lines.append("    \(quotedHelper) verify \(sourceExpr) \(quotedTarget) \(quotedStatus) \(quotedStop)")
             lines.append("    rc=$?")
             lines.append("fi")
         }
@@ -207,6 +269,17 @@ enum PrivilegedRunner {
     /// Runs a tool as the current user, with no administrator prompt. Used for
     /// actions that do not need root, such as ejecting an external drive.
     static func runTool(_ path: String, _ arguments: [String]) async throws -> RunResult {
+        try await runProcess(path, arguments, combineError: true)
+    }
+
+    /// Runs a tool and returns only its standard output. Used when the output
+    /// is parsed (for example hdiutil -plist), so warnings on stderr do not
+    /// get mixed into the data.
+    static func runToolStdout(_ path: String, _ arguments: [String]) async throws -> RunResult {
+        try await runProcess(path, arguments, combineError: false)
+    }
+
+    private static func runProcess(_ path: String, _ arguments: [String], combineError: Bool) async throws -> RunResult {
         try await Task.detached(priority: .userInitiated) { () -> RunResult in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
@@ -221,9 +294,11 @@ enum PrivilegedRunner {
             process.waitUntilExit()
             let outText = String(decoding: outData, as: UTF8.self)
             let errText = String(decoding: errData, as: UTF8.self)
-            let combined = [outText, errText].filter { !$0.isEmpty }.joined(separator: "\n")
+            let output = combineError
+                ? [outText, errText].filter { !$0.isEmpty }.joined(separator: "\n")
+                : outText
             return RunResult(exitCode: process.terminationStatus,
-                             output: combined.trimmingCharacters(in: .whitespacesAndNewlines))
+                             output: output.trimmingCharacters(in: .whitespacesAndNewlines))
         }.value
     }
 

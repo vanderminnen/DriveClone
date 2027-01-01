@@ -50,5 +50,12 @@ struct DriveClonerApp: App {
         }
         .defaultSize(width: 920, height: 760)
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    UpdateChecker.check()
+                }
+            }
+        }
     }
 }
