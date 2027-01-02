@@ -5,6 +5,9 @@ enum DiskScanner {
     struct ScanResult: Sendable {
         let disks: [DiskInfo]
         let bootDiskID: String?
+        /// Notes about disks that were left out of the list, e.g. a mounted
+        /// disk image whose file is missing.
+        let notices: [String]
     }
 
     enum ScanError: LocalizedError {
@@ -27,8 +30,10 @@ enum DiskScanner {
     static func scan() throws -> ScanResult {
         let bootID = bootDiskID()
         let usbMap = usbDetailsByBSDName()
+        let missingImages = diskImagesWithMissingFile()
         let list = try plist(["list", "-plist"])
         let entries = (list["AllDisksAndPartitions"] as? [[String: Any]]) ?? []
+        var notices: [String] = []
 
         // For APFS containers, collect the volumes per physical store.
         // Example: physical store "disk0s2" -> [MacBookPro HD]
@@ -82,7 +87,14 @@ enum DiskScanner {
             // drive and every drive that the USB list knows about.
             let isDiskImage = bus == "Disk Image" || contentRaw == "Disk Image" || contentRaw == "Apple_Disk_Image"
                 || (virtualOrPhysical == "Virtual" && usbInfo == nil && bus.uppercased() != "USB")
-            if isDiskImage { continue }
+            if isDiskImage {
+                // Do not show mounted disk images. If the image file is gone,
+                // say so in the activity log so the user knows why it is not listed.
+                if let name = missingImages[id] {
+                    notices.append("Drive \(id) is not shown: it is a disk image whose file is missing (\(name)).")
+                }
+                continue
+            }
             if virtualOrPhysical != "Physical" && usbInfo == nil && bus.uppercased() != "USB" { continue }
 
             var volumes: [String] = []
@@ -171,7 +183,7 @@ enum DiskScanner {
         }
 
         disks.sort { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
-        return ScanResult(disks: disks, bootDiskID: bootID)
+        return ScanResult(disks: disks, bootDiskID: bootID, notices: notices)
     }
 
     /// Returns the physical whole disk that holds the running macOS.
@@ -199,6 +211,34 @@ enum DiskScanner {
     }
 
     // MARK: - Helpers
+
+    /// Mounted disk images whose image file no longer exists on disk.
+    /// Returns the image path for each whole disk identifier (e.g. "disk9").
+    /// The system uses this case when an image is attached and its file is
+    /// then moved or deleted. The image cannot be read or copied.
+    private static func diskImagesWithMissingFile() -> [String: String] {
+        guard let data = try? runTool("/usr/bin/hdiutil", ["info", "-plist"]),
+              let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let root = object as? [String: Any],
+              let images = root["images"] as? [[String: Any]] else {
+            return [:]
+        }
+        let fm = FileManager.default
+        var result: [String: String] = [:]
+        for image in images {
+            guard let path = image["image-path"] as? String, !path.isEmpty,
+                  !fm.fileExists(atPath: path),
+                  let entities = image["system-entities"] as? [[String: Any]] else { continue }
+            for entity in entities {
+                guard let dev = entity["dev-entry"] as? String else { continue }
+                let id = (dev as NSString).lastPathComponent
+                if id.range(of: "^disk[0-9]+$", options: .regularExpression) != nil {
+                    result[id] = path
+                }
+            }
+        }
+        return result
+    }
 
     private static func plist(_ args: [String]) throws -> [String: Any] {
         let data = try runDiskutil(args)

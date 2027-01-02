@@ -361,6 +361,7 @@ final class AppModel: ObservableObject {
                     try DiskScanner.scan()
                 }.value
                 applyScan(result)
+                for notice in result.notices { log(notice) }
                 log("Scan finished. Found \(result.disks.count) drive\(result.disks.count == 1 ? "" : "s").")
             } catch {
                 scanError = error.localizedDescription

@@ -25,6 +25,7 @@ struct DriveClonerApp: App {
             do {
                 let result = try DiskScanner.scan()
                 print("boot disk: \(result.bootDiskID ?? "unknown")")
+                for notice in result.notices { print("notice: \(notice)") }
                 for disk in result.disks {
                     let volumes = disk.volumes.joined(separator: ",")
                     print("\(disk.id) | \(disk.name) | \(disk.sizeText) | \(disk.locationText) | \(disk.contentText) | boot=\(disk.isBootDisk) | writable=\(disk.isWritable) | volumes=[\(volumes)]")

@@ -128,8 +128,11 @@ saves an image, because raw access to a drive needs root.
 ## Check for updates
 
 Open the **Drive Cloner** menu and click **Check for Updates…**. The app asks
-GitHub for the newest release. If a newer version exists, it offers a button
-to download it. This needs an internet connection.
+GitHub for the newest release. If a newer version exists, click
+**Download and Install**. The app downloads the DMG with a progress bar,
+checks its SHA-256 hash against the hash published on GitHub, and then
+installs it in Applications. If the hash does not match, the app does not
+install the file. This needs an internet connection.
 
 ## Build and run
 
@@ -226,6 +229,10 @@ systems, so nothing is skipped and nothing is translated.
   connected whole disk. Reading the internal disk of an Apple silicon Mac, or
   a disk with encrypted content, may be refused or give unreadable data. The
   app shows the error from the helper if this happens.
+- **Mounted disk images**: mounted `.dmg` files and other disk images are not
+  shown in the drive lists, so a mounted image cannot be picked as a source or
+  target. If an image is mounted but its file was moved or deleted, the scan
+  puts a note in the Activity log that names the disk and the missing file.
 - **Target connection**: use a good USB 3 / Thunderbolt dock or adapter. A
   failing connection shows up as a read or write error; the clone then stops
   and reports failure.
